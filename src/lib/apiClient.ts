@@ -121,6 +121,14 @@ export interface HealthResponse {
     activeEngine: string;
     model: string;
   };
+  emailDelivery?: {
+    resendApiKeyConfigured: boolean;
+    senderConfigured: boolean;
+    senderName: string;
+    authCallbackPath: string;
+    resetPasswordPath: string;
+    supabaseAuthHandlesVerification: boolean;
+  };
   jobProviders: Record<string, string>;
   accountDeletionAdminReady: boolean;
 }

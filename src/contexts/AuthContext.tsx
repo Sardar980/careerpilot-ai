@@ -1,7 +1,14 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
+import type { EmailOtpType, Session, User } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { DEMO_USER_ID } from '@/lib/dataService';
+import {
+  getAuthCallbackUrl,
+  getPasswordResetCallbackUrl,
+  isDuplicateSignupUser,
+  isRateLimitAuthError,
+  mapAuthErrorMessage,
+} from '@/lib/authHelpers';
 
 const DEMO_FLAG_KEY = 'careerpilot_ai_demo_active';
 
@@ -14,19 +21,35 @@ export interface AuthUser {
   createdAt?: string;
 }
 
+export interface SignUpResult {
+  status: 'signed_in' | 'verification_sent' | 'already_registered' | 'error';
+  error?: string;
+  rateLimited?: boolean;
+}
+
+export interface ActionResult {
+  error?: string;
+  rateLimited?: boolean;
+  notificationDelivered?: boolean;
+}
+
 interface AuthContextValue {
   user: AuthUser | null;
   session: Session | null;
   loading: boolean;
   isCloudConfigured: boolean;
   isDemoMode: boolean;
-  signUp: (params: { fullName: string; email: string; password: string }) => Promise<{ needsVerification: boolean; error?: string }>;
-  signIn: (params: { email: string; password: string }) => Promise<{ error?: string }>;
-  signInWithGoogle: () => Promise<{ error?: string }>;
-  resendVerificationEmail: (email: string) => Promise<{ error?: string }>;
-  sendPasswordReset: (email: string) => Promise<{ error?: string }>;
-  updatePassword: (newPassword: string) => Promise<{ error?: string }>;
-  updateEmail: (newEmail: string) => Promise<{ error?: string }>;
+  isPasswordRecovery: boolean;
+  signUp: (params: { fullName: string; email: string; password: string }) => Promise<SignUpResult>;
+  signIn: (params: { email: string; password: string }) => Promise<ActionResult>;
+  signInWithGoogle: () => Promise<ActionResult>;
+  resendVerificationEmail: (email: string) => Promise<ActionResult>;
+  sendPasswordReset: (email: string) => Promise<ActionResult>;
+  updatePassword: (newPassword: string) => Promise<ActionResult>;
+  updateEmail: (newEmail: string) => Promise<ActionResult>;
+  verifyEmailTokenHash: (tokenHash: string, type: EmailOtpType) => Promise<ActionResult>;
+  exchangeAuthCode: (code: string) => Promise<ActionResult>;
+  clearPasswordRecoveryFlag: () => void;
   signOut: () => Promise<void>;
   enterDemoMode: () => void;
   exitDemoMode: () => void;
@@ -45,27 +68,11 @@ function mapSupabaseUser(u: User): AuthUser {
   };
 }
 
-function mapAuthError(message: string): string {
-  const lower = message.toLowerCase();
-  if (lower.includes('invalid login credentials')) {
-    return 'Incorrect email or password. Please verify your credentials or reset your password.';
-  }
-  if (lower.includes('email not confirmed')) {
-    return 'Your email address is not verified yet. Please check your inbox or click "Resend Verification Email".';
-  }
-  if (lower.includes('user already registered')) {
-    return 'An account with this email already exists. Please sign in instead.';
-  }
-  if (lower.includes('rate limit')) {
-    return 'Too many requests in a short window. Please wait a moment before trying again.';
-  }
-  return message;
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem(DEMO_FLAG_KEY) === 'true';
@@ -116,8 +123,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (!supabase) return;
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
       if (nextSession?.user) {
         localStorage.removeItem(DEMO_FLAG_KEY);
         setIsDemoMode(false);
@@ -125,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(mapSupabaseUser(nextSession.user));
       } else {
         setSession(null);
+        setIsPasswordRecovery(false);
         if (localStorage.getItem(DEMO_FLAG_KEY) === 'true') {
           setIsDemoMode(true);
           setUser(demoUser);
@@ -142,91 +153,191 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const signUp = useCallback(async ({ fullName, email, password }: { fullName: string; email: string; password: string }) => {
-    if (!supabase) {
-      return { needsVerification: false, error: 'Supabase cloud auth is not configured in this environment. Use Local Demo Mode or configure VITE_SUPABASE_URL.' };
-    }
-    const redirectTo = `${window.location.origin}/auth/login?verified=1`;
-    const { data, error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        emailRedirectTo: redirectTo,
-        data: { full_name: fullName.trim() },
-      },
-    });
-    if (error) return { needsVerification: false, error: mapAuthError(error.message) };
-    localStorage.removeItem(DEMO_FLAG_KEY);
-    setIsDemoMode(false);
-    return { needsVerification: !data.session };
-  }, []);
+  const signUp = useCallback(
+    async ({ fullName, email, password }: { fullName: string; email: string; password: string }): Promise<SignUpResult> => {
+      if (!supabase) {
+        return {
+          status: 'error',
+          error:
+            'Supabase cloud auth is not configured in this environment. Configure VITE_SUPABASE_URL or use Local Demo Mode.',
+        };
+      }
 
-  const signIn = useCallback(async ({ email, password }: { email: string; password: string }) => {
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim().toLowerCase(),
+        password,
+        options: {
+          emailRedirectTo: getAuthCallbackUrl('/app/dashboard', { flow: 'signup' }),
+          data: { full_name: fullName.trim() },
+        },
+      });
+
+      if (error) {
+        return {
+          status: 'error',
+          error: mapAuthErrorMessage(error.message, error.code),
+          rateLimited: isRateLimitAuthError(error.message, error.code),
+        };
+      }
+
+      // CRITICAL: Detect Supabase's duplicate confirmed account anti-enumeration response.
+      // When an email is already registered & confirmed, Supabase sends NO email and returns identities: [].
+      if (isDuplicateSignupUser(data.user)) {
+        return {
+          status: 'already_registered',
+          error:
+            'An account with this email is already registered. No new confirmation email was sent—please sign in or use Forgot Password to reset your password.',
+        };
+      }
+
+      localStorage.removeItem(DEMO_FLAG_KEY);
+      setIsDemoMode(false);
+
+      if (data.session) {
+        return { status: 'signed_in' };
+      }
+
+      return { status: 'verification_sent' };
+    },
+    []
+  );
+
+  const signIn = useCallback(async ({ email, password }: { email: string; password: string }): Promise<ActionResult> => {
     if (!supabase) {
       return { error: 'Supabase cloud auth is not configured. Please add VITE_SUPABASE_URL or use Local Demo Mode.' };
     }
     const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       password,
     });
-    if (error) return { error: mapAuthError(error.message) };
+    if (error) {
+      return {
+        error: mapAuthErrorMessage(error.message, error.code),
+        rateLimited: isRateLimitAuthError(error.message, error.code),
+      };
+    }
     localStorage.removeItem(DEMO_FLAG_KEY);
     setIsDemoMode(false);
     return {};
   }, []);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async (): Promise<ActionResult> => {
     if (!supabase) {
       return { error: 'Supabase cloud auth is not configured.' };
     }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: `${window.location.origin}/app/dashboard` },
+      options: { redirectTo: getAuthCallbackUrl('/app/dashboard', { flow: 'oauth' }) },
     });
-    if (error) return { error: mapAuthError(error.message) };
+    if (error) return { error: mapAuthErrorMessage(error.message, error.code) };
     return {};
   }, []);
 
-  const resendVerificationEmail = useCallback(async (email: string) => {
+  const resendVerificationEmail = useCallback(async (email: string): Promise<ActionResult> => {
     if (!supabase) return { error: 'Supabase cloud auth is not configured.' };
     const { error } = await supabase.auth.resend({
       type: 'signup',
-      email: email.trim(),
-      options: { emailRedirectTo: `${window.location.origin}/auth/login?verified=1` },
+      email: email.trim().toLowerCase(),
+      options: { emailRedirectTo: getAuthCallbackUrl('/app/dashboard', { flow: 'signup' }) },
     });
-    if (error) return { error: mapAuthError(error.message) };
+    if (error) {
+      return {
+        error: mapAuthErrorMessage(error.message, error.code),
+        rateLimited: isRateLimitAuthError(error.message, error.code),
+      };
+    }
     return {};
   }, []);
 
-  const sendPasswordReset = useCallback(async (email: string) => {
+  const sendPasswordReset = useCallback(async (email: string): Promise<ActionResult> => {
     if (!supabase) return { error: 'Supabase cloud auth is not configured.' };
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/auth/reset-password`,
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+      redirectTo: getPasswordResetCallbackUrl(),
     });
-    if (error) return { error: mapAuthError(error.message) };
+    if (error) {
+      return {
+        error: mapAuthErrorMessage(error.message, error.code),
+        rateLimited: isRateLimitAuthError(error.message, error.code),
+      };
+    }
     return {};
   }, []);
 
-  const updatePassword = useCallback(async (newPassword: string) => {
+  const updatePassword = useCallback(async (newPassword: string): Promise<ActionResult> => {
     if (!supabase) return { error: 'Password updates require a real Supabase cloud account.' };
     const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) return { error: mapAuthError(error.message) };
+    if (error) {
+      return { error: mapAuthErrorMessage(error.message, error.code) };
+    }
+    setIsPasswordRecovery(false);
+
+    // Best-effort server-side password-changed security notification when Resend is configured
+    let notificationDelivered = false;
+    try {
+      const { data: sessData } = await supabase.auth.getSession();
+      const accessToken = sessData.session?.access_token;
+      if (accessToken) {
+        const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+        const res = await fetch(`${apiBase}/api/auth/password-changed`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (res.ok) {
+          const json = (await res.json().catch(() => ({}))) as { delivered?: boolean };
+          notificationDelivered = Boolean(json.delivered);
+        }
+      }
+    } catch {
+      // Non-blocking notification failure never blocks password update
+    }
+
+    return { notificationDelivered };
+  }, []);
+
+  const updateEmail = useCallback(async (newEmail: string): Promise<ActionResult> => {
+    if (!supabase) return { error: 'Email updates require a real Supabase cloud account.' };
+    const { error } = await supabase.auth.updateUser(
+      { email: newEmail.trim().toLowerCase() },
+      { emailRedirectTo: getAuthCallbackUrl('/app/settings?email_updated=1', { flow: 'email_change' }) }
+    );
+    if (error) {
+      return {
+        error: mapAuthErrorMessage(error.message, error.code),
+        rateLimited: isRateLimitAuthError(error.message, error.code),
+      };
+    }
     return {};
   }, []);
 
-  const updateEmail = useCallback(async (newEmail: string) => {
-    if (!supabase) return { error: 'Email updates require a real Supabase cloud account.' };
-    const { error } = await supabase.auth.updateUser(
-      { email: newEmail.trim() },
-      { emailRedirectTo: `${window.location.origin}/app/settings` }
-    );
-    if (error) return { error: mapAuthError(error.message) };
+  const verifyEmailTokenHash = useCallback(async (tokenHash: string, type: EmailOtpType): Promise<ActionResult> => {
+    if (!supabase) return { error: 'Supabase cloud auth is not configured.' };
+    const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
+    if (error) {
+      return { error: mapAuthErrorMessage(error.message, error.code) };
+    }
+    if (type === 'recovery') {
+      setIsPasswordRecovery(true);
+    }
     return {};
+  }, []);
+
+  const exchangeAuthCode = useCallback(async (code: string): Promise<ActionResult> => {
+    if (!supabase) return { error: 'Supabase cloud auth is not configured.' };
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) {
+      return { error: mapAuthErrorMessage(error.message, error.code) };
+    }
+    return {};
+  }, []);
+
+  const clearPasswordRecoveryFlag = useCallback(() => {
+    setIsPasswordRecovery(false);
   }, []);
 
   const signOut = useCallback(async () => {
     localStorage.removeItem(DEMO_FLAG_KEY);
     setIsDemoMode(false);
+    setIsPasswordRecovery(false);
     if (supabase && session) {
       await supabase.auth.signOut();
     }
@@ -260,6 +371,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         isCloudConfigured: isSupabaseConfigured,
         isDemoMode,
+        isPasswordRecovery,
         signUp,
         signIn,
         signInWithGoogle,
@@ -267,6 +379,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sendPasswordReset,
         updatePassword,
         updateEmail,
+        verifyEmailTokenHash,
+        exchangeAuthCode,
+        clearPasswordRecoveryFlag,
         signOut,
         enterDemoMode,
         exitDemoMode,

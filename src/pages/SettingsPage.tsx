@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  CheckCircle2,
   Download,
   KeyRound,
   Loader2,
@@ -28,6 +29,8 @@ export function SettingsPage() {
   const { user, session, isDemoMode, updatePassword, updateEmail, signOut } = useAuth();
   const { theme, setTheme } = useTheme();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const emailUpdatedBanner = searchParams.get('email_updated') === '1';
   const queryClient = useQueryClient();
   const userId = user!.id;
 
@@ -161,6 +164,13 @@ export function SettingsPage() {
           Manage appearance, notification alerts, credentials, data portability, and account deletion.
         </p>
       </div>
+
+      {emailUpdatedBanner && (
+        <div className="flex items-start gap-2.5 rounded-2xl bg-emerald-50 p-4 text-xs text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-800">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Your email address change has been verified and confirmed with Supabase Auth.</span>
+        </div>
+      )}
 
       {/* Appearance & Preferences */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5 dark:border-slate-800 dark:bg-[#0F1B33]">
@@ -321,11 +331,21 @@ export function SettingsPage() {
           <Server className="h-5 w-5 text-emerald-500" />
           <h2 className="font-display text-base font-bold">Platform & Integration Status</h2>
         </div>
-        <div className="grid gap-3 sm:grid-cols-3 text-xs">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
           <div className="rounded-xl bg-slate-50 p-3.5 dark:bg-[#0B162C]">
             <p className="font-semibold text-slate-500">Authentication & DB</p>
             <p className="mt-1 font-bold text-emerald-600 dark:text-emerald-400">
               {isDemoMode ? 'Local Demo Mode' : 'Supabase Cloud (RLS Active)'}
+            </p>
+          </div>
+          <div className="rounded-xl bg-slate-50 p-3.5 dark:bg-[#0B162C]">
+            <p className="font-semibold text-slate-500">Auth Email Delivery</p>
+            <p className="mt-1 font-bold">
+              {health?.emailDelivery
+                ? health.emailDelivery.resendApiKeyConfigured && health.emailDelivery.senderConfigured
+                  ? `Resend Ready (${health.emailDelivery.senderName})`
+                  : 'Supabase Auth (Configure Custom SMTP)'
+                : 'Checking…'}
             </p>
           </div>
           <div className="rounded-xl bg-slate-50 p-3.5 dark:bg-[#0B162C]">

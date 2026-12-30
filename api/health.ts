@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getAiProviderStatus } from './_lib/aiEngine.js';
+import { getEmailProviderStatus } from './_lib/resendMailer.js';
 
 export default function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET') {
@@ -7,12 +8,20 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const ai = getAiProviderStatus();
+  const email = getEmailProviderStatus();
+
   return res.status(200).json({
     status: 'ok',
     service: 'CAREERPILOT AI',
     branding: 'CREATED BY SARDAR MOBEEN • MOBEEN DIGITAL SOLUTIONS',
     timestamp: new Date().toISOString(),
     ai,
+    emailDelivery: {
+      ...email,
+      authCallbackPath: '/auth/callback',
+      resetPasswordPath: '/auth/reset-password',
+      supabaseAuthHandlesVerification: true,
+    },
     jobProviders: {
       remotive: 'live',
       arbeitnow: 'live',

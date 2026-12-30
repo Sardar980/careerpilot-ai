@@ -7,6 +7,7 @@ import { ThemeProvider } from '@/contexts/ThemeContext';
 import { AppShell } from '@/components/layout/AppShell';
 import { LandingPage } from '@/pages/LandingPage';
 import { ForgotPasswordPage, LoginPage, ResetPasswordPage, SignUpPage } from '@/pages/auth/AuthPages';
+import { AuthCallbackPage } from '@/pages/auth/AuthCallbackPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { ResumesPage } from '@/pages/ResumesPage';
 import { JobsPage } from '@/pages/JobsPage';
@@ -54,6 +55,7 @@ export function App() {
               <Route path="/auth/signup" element={<SignUpPage />} />
               <Route path="/auth/forgot-password" element={<ForgotPasswordPage />} />
               <Route path="/auth/reset-password" element={<ResetPasswordPage />} />
+              <Route path="/auth/callback" element={<AuthCallbackPage />} />
               <Route path="/help" element={<HelpPage />} />
               <Route path="/privacy" element={<PrivacyPage />} />
               <Route path="/terms" element={<TermsPage />} />

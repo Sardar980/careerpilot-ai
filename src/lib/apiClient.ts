@@ -122,8 +122,12 @@ export interface HealthResponse {
     model: string;
   };
   emailDelivery?: {
+    mode?: 'production-verified' | 'development-onboarding' | 'unconfigured';
     resendApiKeyConfigured: boolean;
     senderConfigured: boolean;
+    devOnboardingActive?: boolean;
+    devOwnerRecipientConfigured?: boolean;
+    productionSmtpConfigured?: boolean;
     senderName: string;
     authCallbackPath: string;
     resetPasswordPath: string;

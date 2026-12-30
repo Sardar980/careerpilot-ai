@@ -342,9 +342,11 @@ export function SettingsPage() {
             <p className="font-semibold text-slate-500">Auth Email Delivery</p>
             <p className="mt-1 font-bold">
               {health?.emailDelivery
-                ? health.emailDelivery.resendApiKeyConfigured && health.emailDelivery.senderConfigured
-                  ? `Resend Ready (${health.emailDelivery.senderName})`
-                  : 'Supabase Auth (Configure Custom SMTP)'
+                ? health.emailDelivery.mode === 'production-verified'
+                  ? `Resend Verified (${health.emailDelivery.senderName})`
+                  : health.emailDelivery.mode === 'development-onboarding'
+                  ? 'Resend Dev Mode (Owner-Only Testing)'
+                  : 'Supabase Auth (Custom SMTP Pending)'
                 : 'Checking…'}
             </p>
           </div>
